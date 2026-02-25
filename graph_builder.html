@@ -1,0 +1,2048 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Graph Builder (YAML edges + DOT + Format0)</title>
+
+  <!-- Pinned versions (from unpkg listings) -->
+  <script src="https://unpkg.com/cytoscape@3.33.1/dist/cytoscape.min.js"></script>
+  <script src="https://unpkg.com/dagre@0.8.5/dist/dagre.min.js"></script>
+  <script src="https://unpkg.com/cytoscape-dagre@2.5.0/cytoscape-dagre.js"></script>
+
+  <style>
+    html, body { height:100%; margin:0; overflow:hidden; background:#f6f7fb; }
+    body { font: 14px/1.35 system-ui, -apple-system, Segoe UI, Roboto, Arial; color:#111; }
+
+    .app { height:100%; display:flex; }
+
+    /* Left: graph canvas */
+    .left {
+      width:70%;
+      position:relative;
+      background:#fff;
+      border-right:1px solid #d7dbe6;
+    }
+    #cy {
+      position:absolute; inset:0;
+      background:#fff;
+    }
+
+    /* Left overlay toolbar */
+    .toolbar {
+      position:absolute;
+      top:10px; left:10px;
+      display:flex; gap:8px;
+      padding:8px;
+      background:rgba(255,255,255,0.92);
+      border:1px solid #d7dbe6;
+      border-radius:10px;
+      box-shadow:0 6px 18px rgba(0,0,0,0.06);
+      z-index:10;
+      align-items:center;
+    }
+    .toolbtn {
+      border:1px solid #cfd5e6;
+      background:#fff;
+      border-radius:10px;
+      padding:6px 10px;
+      cursor:pointer;
+      user-select:none;
+    }
+    .toolbtn.active { border-color:#2563eb; box-shadow:0 0 0 3px rgba(37,99,235,0.12); }
+
+    /* Right: control panel */
+    .right {
+      width:30%;
+      height:100%;
+      display:flex;
+      flex-direction:column;
+      background:#f9fafc;
+    }
+
+    .topbar {
+      padding:10px;
+      border-bottom:1px solid #d7dbe6;
+      display:flex;
+      flex-wrap:wrap;
+      gap:8px;
+      align-items:center;
+      background:#fff;
+    }
+    .btn {
+      border:1px solid #cfd5e6;
+      background:#fff;
+      border-radius:10px;
+      padding:7px 10px;
+      cursor:pointer;
+    }
+    .btn.danger { border-color:#ef4444; }
+    .btn.primary { border-color:#2563eb; }
+    .btn:disabled { opacity:0.55; cursor:not-allowed; }
+
+    .panel {
+      padding:12px;
+      overflow:auto;         /* wheel scrolls only panel */
+      overscroll-behavior:contain;
+      height:100%;
+    }
+
+    .section {
+      background:#fff;
+      border:1px solid #d7dbe6;
+      border-radius:12px;
+      padding:12px;
+      margin-bottom:10px;
+    }
+    .section h3 {
+      margin:0 0 8px 0;
+      font-size:14px;
+    }
+
+    label { display:block; font-size:12px; color:#334155; margin-bottom:4px; }
+    input[type="text"], textarea, select {
+      width:100%;
+      box-sizing:border-box;
+      border:1px solid #cfd5e6;
+      border-radius:10px;
+      padding:8px;
+      outline:none;
+      background:#fff;
+      font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    textarea { min-height:180px; resize:vertical; }
+    .row { display:flex; gap:8px; align-items:flex-end; }
+    .row > div { flex:1; }
+
+    .hint { color:#64748b; font-size:12px; margin-top:6px; }
+    .msg { padding:8px 10px; border-radius:10px; margin:8px 10px 0 10px; }
+    .msg.ok { background:#ecfdf5; border:1px solid #10b98133; color:#065f46; }
+    .msg.err { background:#fef2f2; border:1px solid #ef444433; color:#991b1b; }
+
+    .pill {
+      display:inline-block;
+      padding:2px 8px;
+      border-radius:999px;
+      border:1px solid #d7dbe6;
+      background:#fff;
+      font-size:12px;
+      margin-right:6px;
+    }
+
+    /* Modal */
+    .modalBackdrop {
+      position:fixed; inset:0;
+      background:rgba(15,23,42,0.45);
+      display:none;
+      align-items:center;
+      justify-content:center;
+      z-index:50;
+    }
+    .modal {
+      width:min(900px, 92vw);
+      max-height:86vh;
+      overflow:auto;
+      background:#fff;
+      border-radius:16px;
+      border:1px solid #d7dbe6;
+      box-shadow:0 25px 80px rgba(0,0,0,0.25);
+      padding:14px;
+    }
+    .modalHeader { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+    .modalHeader h2 { margin:0; font-size:16px; }
+    .palette { display:flex; flex-wrap:wrap; gap:8px; }
+    .swatch {
+      width:26px; height:26px;
+      border-radius:8px;
+      border:1px solid #cfd5e6;
+      cursor:pointer;
+    }
+    .swatch.active { outline:3px solid rgba(37,99,235,0.25); border-color:#2563eb; }
+  </style>
+</head>
+<body>
+<div class="app">
+
+  <div class="left">
+    <div id="cy"></div>
+
+    <div class="toolbar">
+      <div class="toolbtn active" id="modeSelectBtn">Select</div>
+      <div class="toolbtn" id="modePanBtn">Pan</div>
+      <div class="toolbtn" id="clearSelBtn">Clear</div>
+      <div class="toolbtn" id="layoutBtn">Layout</div>
+    </div>
+  </div>
+
+  <div class="right">
+    <div class="topbar">
+      <button class="btn primary" id="btnExportYaml">Export YAML (edges)</button>
+      <button class="btn primary" id="btnFormat0">Format 0</button>
+      <button class="btn" id="btnDot">.dot</button>
+      <button class="btn" id="btnImportYaml">Import YAML</button>
+      <button class="btn" id="btnExportMode">export (colors)</button>
+      <button class="btn" id="btnPath">path</button>
+    </div>
+
+    <div id="msgHost"></div>
+    <div class="panel" id="panel"></div>
+  </div>
+
+</div>
+
+<!-- Export (colors) modal -->
+<div class="modalBackdrop" id="exportModalBackdrop">
+  <div class="modal">
+    <div class="modalHeader">
+      <h2>Export mode (colors + DOT)</h2>
+      <button class="btn" id="exportCloseBtn">Close</button>
+    </div>
+
+    <div class="section">
+      <h3>Palette</h3>
+      <div class="row">
+        <div>
+          <div class="palette" id="palette"></div>
+          <div class="hint">Pick a color, then click nodes/edges to paint. Use “Apply to selected” for bulk.</div>
+        </div>
+        <div>
+          <label>Custom color</label>
+          <input type="color" id="customColor" value="#f59e0b" style="height:38px; padding:0; border-radius:10px;"/>
+          <button class="btn" id="addCustomColorBtn" style="margin-top:8px;">Add to palette</button>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:10px;">
+        <button class="btn" id="applyColorToSelectedBtn">Apply to selected</button>
+        <button class="btn" id="clearColorSelectedBtn">Clear color (selected)</button>
+        <button class="btn danger" id="clearAllColorsBtn">Clear all colors</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>Paths (limited enumeration)</h3>
+      <div class="hint">Select exactly 2 nodes in the main view, then click “Find paths”. (Capped: 200 paths, depth 20.)</div>
+      <div class="row" style="margin-top:8px;">
+        <button class="btn" id="findPathsBtn">Find paths</button>
+        <button class="btn" id="colorAllPathsBtn">Color ALL found paths</button>
+        <button class="btn" id="clearPathHighlightsBtn">Clear path highlights</button>
+      </div>
+      <div style="margin-top:8px;">
+        <textarea id="pathsOut" readonly placeholder="Paths will appear here..."></textarea>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>DOT with colors</h3>
+      <div class="row">
+        <button class="btn primary" id="exportDotWithColorsBtn">Export DOT</button>
+        <button class="btn" id="importDotWithColorsBtn">Import DOT</button>
+      </div>
+      <div style="margin-top:8px;">
+        <textarea id="dotWithColorsArea" placeholder="DOT will appear here (or paste DOT here and click Import DOT)"></textarea>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  // ---- Cytoscape setup ----
+  try {
+    if (window.cytoscape && window.cytoscapeDagre) {
+      // safe: register if needed
+      try { cytoscape.use(window.cytoscapeDagre); } catch(e) {}
+    }
+  } catch(e) {}
+
+  const cy = cytoscape({
+    container: document.getElementById('cy'),
+    elements: [],
+    style: [
+      {
+        selector: 'node',
+        style: {
+          'label': 'data(label)',
+          'text-valign': 'center',
+          'text-halign': 'center',
+          'background-color': 'data(fill)',
+          'border-color': 'data(border)',
+          'border-width': 2,
+          'width': 42,
+          'height': 42,
+          'font-size': 12
+        }
+      },
+      {
+        selector: 'edge',
+        style: {
+          'curve-style': 'bezier',
+          'target-arrow-shape': 'triangle',
+          'target-arrow-color': '#94a3b8',
+          'line-color': '#94a3b8',
+          'width': 2,
+          'label': 'data(etype)',
+          'font-size': 11,
+          'text-background-color': '#ffffff',
+          'text-background-opacity': 0.85,
+          'text-background-padding': 2,
+          'text-rotation': 'autorotate'
+        }
+      },
+      // Selection styles
+      {
+        selector: 'node:selected',
+        style: {
+          'border-color': '#facc15', // yellow
+          'border-width': 5
+        }
+      },
+      {
+        selector: 'edge:selected',
+        style: {
+          'line-color': '#22c55e',   // green
+          'target-arrow-color': '#22c55e',
+          'width': 4
+        }
+      },
+      // Between-selected-nodes edges auto-mark
+      {
+        selector: 'edge.betweenSelected',
+        style: { 'line-color': '#16a34a', 'target-arrow-color': '#16a34a', 'width': 4 }
+      },
+      // Subtree highlight
+      {
+        selector: '.subhl',
+        style: { 'line-color': '#fb923c', 'target-arrow-color': '#fb923c', 'border-color': '#fb923c', 'width': 4 }
+      },
+      // Path highlight
+      {
+        selector: '.pathhl',
+        style: { 'line-color': '#2563eb', 'target-arrow-color': '#2563eb', 'border-color': '#2563eb', 'width': 4 }
+      },
+      // Hidden (visual)
+      { selector: '.hidden', style: { 'display': 'none' } },
+
+      // Placeholder collapsed node (for hide mode)
+      {
+        selector: 'node.placeholder',
+        style: {
+          'shape': 'round-rectangle',
+          'width': 90,
+          'height': 34,
+          'background-color': '#fff7ed',
+          'border-color': '#f59e0b',
+          'font-size': 11
+        }
+      },
+      {
+        selector: 'edge.placeholder',
+        style: {
+          'line-style': 'dashed',
+          'line-color': '#f59e0b',
+          'target-arrow-color': '#f59e0b'
+        }
+      }
+    ],
+    wheelSensitivity: 0.18,
+    minZoom: 0.08,
+    maxZoom: 3.2
+  });
+
+  // ---- Global state ----
+  let edgeOrder = [];                // edge ids, in desired export order
+  let uiMode = 'normal';             // normal | dot | format0
+  let currentTool = 'select';        // select | pan
+
+  // Hide records: placeholderEdgeId -> record
+  // record: { originalEdgeId, subtreeNodeIds, subtreeEdgeIds, placeholderNodeId, placeholderEdgeId }
+  const hideRecords = new Map();
+
+  // Persistent path highlight
+  let persistentPathEls = [];
+
+  // Export mode (colors) state
+  let exportModeOpen = false;
+  let paletteColors = ['#f59e0b','#ef4444','#10b981','#2563eb','#a855f7','#0ea5e9','#64748b','#22c55e'];
+  let activePaintColor = paletteColors[0];
+
+  // ---- Helpers: messages ----
+  function showMsg(kind, text){
+    const host = document.getElementById('msgHost');
+    host.innerHTML = `<div class="msg ${kind === 'err' ? 'err':'ok'}">${escapeHtml(text)}</div>`;
+    setTimeout(() => { host.innerHTML = ''; }, 3200);
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  // ---- Naming rules ----
+  // Allowed: letters(1..10) + optional digits
+  const NAME_RE = /^([A-Za-z]{1,10})(\d+)?$/;
+  const LETTERS_ONLY_RE = /^[A-Za-z]{1,10}$/;
+  const TYPE_RE = /^\d{1,3}(,\d{1,6})?$/; // allows 20 and "18,95" etc.
+
+  function parseName(name){
+    const m = name.match(NAME_RE);
+    if (!m) return null;
+    return { prefix: m[1], num: m[2] ? parseInt(m[2],10) : null };
+  }
+
+  function nextIndexForPrefix(prefix){
+    let max = 0;
+    cy.nodes().forEach(n => {
+      if (n.data('isPlaceholder')) return;
+      const p = n.data('prefix');
+      const num = n.data('num');
+      if (p === prefix && typeof num === 'number') max = Math.max(max, num);
+    });
+    return max + 1;
+  }
+
+  function nameExists(name){
+    return cy.getElementById(name).nonempty();
+  }
+
+  function ensureNode(name, positionHint=null){
+    let n = cy.getElementById(name);
+    if (n.nonempty()) return n;
+
+    const parsed = parseName(name);
+    let label = name;
+    let prefix = parsed ? parsed.prefix : 'e';
+    let num = parsed && parsed.num !== null ? parsed.num : null;
+
+    // default colors
+    const fill = '#ffffff';
+    const border = '#64748b';
+
+    n = cy.add({
+      group: 'nodes',
+      data: { id: name, label, prefix, num, fill, border, isPlaceholder: false }
+    });
+
+    if (positionHint) n.position(positionHint);
+    else n.position({ x: 50 + Math.random()*40, y: 50 + Math.random()*40 });
+
+    return n;
+  }
+
+  function createNodeFromPrefix(prefix){
+    if (!LETTERS_ONLY_RE.test(prefix)) {
+      showMsg('err', 'Invalid letters. Using prefix "e".');
+      prefix = 'e';
+    }
+    const idx = nextIndexForPrefix(prefix);
+    const name = `${prefix}${idx}`;
+    return ensureNode(name);
+  }
+
+  function renameNode(node, desired){
+    if (node.data('isPlaceholder')) {
+      showMsg('err', 'Cannot rename placeholder nodes.');
+      return;
+    }
+    let parsed = parseName(desired);
+    if (!parsed) {
+      showMsg('err', 'Bad name format. Using prefix "e".');
+      const nn = `${'e'}${nextIndexForPrefix('e')}`;
+      return renameNode(node, nn);
+    }
+
+    // If only prefix given: assign next index
+    if (parsed.num === null) {
+      const newName = `${parsed.prefix}${nextIndexForPrefix(parsed.prefix)}`;
+      parsed = parseName(newName);
+      desired = newName;
+    } else {
+      // explicit: only if doesn't exist (unless it's the same node)
+      const exists = nameExists(desired);
+      if (exists && node.id() !== desired) {
+        showMsg('err', `Name ${desired} already exists. Using ${parsed.prefix}${nextIndexForPrefix(parsed.prefix)} instead.`);
+        desired = `${parsed.prefix}${nextIndexForPrefix(parsed.prefix)}`;
+        parsed = parseName(desired);
+      }
+    }
+
+    // Rename safely: cytoscape uses id as key, so we recreate node id via data+json trick
+    const oldId = node.id();
+    if (oldId === desired) return;
+
+    // Collect connected edges info
+    const connectedEdges = node.connectedEdges().filter(e => !e.data('isPlaceholder'));
+    const edgeInfos = connectedEdges.map(e => ({
+      id: e.id(),
+      source: e.source().id(),
+      target: e.target().id(),
+      etype: e.data('etype'),
+      edgeColor: e.data('edgeColor') || null
+    }));
+
+    // Remove edges
+    connectedEdges.remove();
+
+    // Create new node with same position and colors
+    const pos = node.position();
+    const fill = node.data('fill') || '#ffffff';
+    const border = node.data('border') || '#64748b';
+    const nodeColor = node.data('nodeColor') || null;
+
+    node.remove();
+
+    const newNode = cy.add({
+      group: 'nodes',
+      data: {
+        id: desired,
+        label: desired,
+        prefix: parsed.prefix,
+        num: parsed.num,
+        fill,
+        border,
+        nodeColor,
+        isPlaceholder: false
+      },
+      position: pos
+    });
+
+    // Re-add edges, preserving ids and order array entries
+    for (const info of edgeInfos) {
+      const s = (info.source === oldId) ? desired : info.source;
+      const t = (info.target === oldId) ? desired : info.target;
+      addEdge(s, t, info.etype, { id: info.id, edgeColor: info.edgeColor, preserveOrder: true });
+    }
+
+    // Update any edgeOrder entries that referenced removed edge ids remain same (we preserved ids)
+    layoutDebounced();
+    showMsg('ok', `Renamed ${oldId} → ${desired}`);
+  }
+
+  function addEdge(sourceId, targetId, etype, opts={}){
+    if (!TYPE_RE.test(etype)) {
+      showMsg('err', `Bad edge type "${etype}". Using "1".`);
+      etype = "1";
+    }
+
+    ensureNode(sourceId);
+    ensureNode(targetId);
+
+    const id = opts.id || `e_${Date.now()}_${Math.floor(Math.random()*1e6)}`;
+
+    const edge = cy.add({
+      group: 'edges',
+      data: {
+        id,
+        source: sourceId,
+        target: targetId,
+        etype,
+        isPlaceholder: !!opts.isPlaceholder,
+        edgeColor: opts.edgeColor || null
+      }
+    });
+
+    if (opts.isPlaceholder) edge.addClass('placeholder');
+
+    if (!opts.preserveOrder) {
+      // Insert after a given edge among outgoing edges (optional)
+      if (opts.insertAfterEdgeId) {
+        const idx = edgeOrder.indexOf(opts.insertAfterEdgeId);
+        if (idx >= 0) edgeOrder.splice(idx+1, 0, id);
+        else edgeOrder.push(id);
+      } else edgeOrder.push(id);
+    } else {
+      // preserve: ensure it exists in edgeOrder, but don't change order
+      if (!edgeOrder.includes(id)) edgeOrder.push(id);
+    }
+    return edge;
+  }
+
+  function realNodes(){
+    return cy.nodes().filter(n => !n.data('isPlaceholder'));
+  }
+  function realEdges(){
+    return cy.edges().filter(e => !e.data('isPlaceholder'));
+  }
+
+  // ---- Layout (dagre) ----
+  let layoutTimer = null;
+  function layoutDebounced(){
+    if (layoutTimer) clearTimeout(layoutTimer);
+    layoutTimer = setTimeout(runLayout, 220);
+  }
+  function runLayout(){
+    try{
+      const layout = cy.layout({
+        name: 'dagre',
+        rankDir: 'LR',
+        nodeSep: 40,
+        rankSep: 90,
+        edgeSep: 20,
+        padding: 30,
+        animate: false
+      });
+      layout.run();
+    } catch(e){
+      // fallback
+      cy.layout({ name:'breadthfirst', directed:true, padding:30, spacingFactor:1.2 }).run();
+    }
+  }
+
+  // ---- Selection tool modes ----
+  function setTool(mode){
+    currentTool = mode;
+    const selBtn = document.getElementById('modeSelectBtn');
+    const panBtn = document.getElementById('modePanBtn');
+    selBtn.classList.toggle('active', mode === 'select');
+    panBtn.classList.toggle('active', mode === 'pan');
+
+    if (mode === 'pan') {
+      cy.boxSelectionEnabled(false);
+      cy.userPanningEnabled(true);
+      cy.autoungrabify(true);
+    } else {
+      cy.boxSelectionEnabled(true);
+      cy.userPanningEnabled(true);
+      cy.autoungrabify(false);
+    }
+  }
+
+  // ---- Between-selected edges marking (multi-node) ----
+  function updateBetweenSelectedEdges(){
+    cy.edges().removeClass('betweenSelected');
+    const selNodes = cy.nodes(':selected');
+    if (selNodes.length < 2) return;
+
+    const selIds = new Set(selNodes.map(n => n.id()));
+    cy.edges().forEach(e => {
+      if (selIds.has(e.source().id()) && selIds.has(e.target().id())) {
+        e.addClass('betweenSelected');
+      }
+    });
+  }
+
+  // ---- Panel rendering ----
+  const panel = document.getElementById('panel');
+
+  function renderPanel(){
+    panel.innerHTML = '';
+
+    if (uiMode === 'dot') return renderDotPanel();
+    if (uiMode === 'format0') return renderFormat0Panel();
+
+    const selNodes = cy.nodes(':selected').filter(n => !n.data('isPlaceholder'));
+    const selEdges = cy.edges(':selected').filter(e => !e.data('isPlaceholder'));
+
+    updateBetweenSelectedEdges();
+
+    // No selection
+    if (selNodes.length === 0 && selEdges.length === 0) {
+      return renderNoSelectionPanel();
+    }
+
+    // Single node selected (and no edges)
+    if (selNodes.length === 1 && selEdges.length === 0) {
+      return renderNodePanel(selNodes[0]);
+    }
+
+    // Single edge selected (and no nodes)
+    if (selEdges.length === 1 && selNodes.length === 0) {
+      return renderEdgePanel(selEdges[0]);
+    }
+
+    // Multi nodes
+    if (selNodes.length >= 2 && selEdges.length === 0) {
+      return renderMultiNodePanel(selNodes);
+    }
+
+    // Multi edges (and no nodes)
+    if (selEdges.length >= 1 && selNodes.length === 0) {
+      return renderMultiEdgePanel(selEdges);
+    }
+
+    // Mixed selection
+    const s = document.createElement('div');
+    s.className = 'section';
+    s.innerHTML = `
+      <h3>Mixed selection</h3>
+      <div class="hint">You selected both nodes and edges. Clear selection, or select only nodes / only edges to use batch actions.</div>
+    `;
+    panel.appendChild(s);
+  }
+
+  function section(title, innerHtml){
+    const d = document.createElement('div');
+    d.className = 'section';
+    d.innerHTML = `<h3>${escapeHtml(title)}</h3>${innerHtml}`;
+    panel.appendChild(d);
+    return d;
+  }
+
+  function statsHtml(){
+    const V = realNodes().length;
+    const E = realEdges().length;
+    const budget = V + E + 1; // per your “statistics” definition
+    return `
+      <div>
+        <span class="pill">V=${V}</span>
+        <span class="pill">E=${E}</span>
+        <span class="pill">budget=V+E+1=${budget}</span>
+      </div>
+    `;
+  }
+
+  function renderNoSelectionPanel(){
+    section('Add a vertex', `
+      <div class="row">
+        <div>
+          <label>Letters (1–10)</label>
+          <input type="text" id="addPrefix" placeholder="x or y or S or abc" />
+          <div class="hint">Only letters. Creates prefix + next index (x→x1,x2,…).</div>
+        </div>
+        <div style="flex:0 0 90px;">
+          <button class="btn primary" id="addVertexBtn">+</button>
+        </div>
+      </div>
+    `);
+
+    section('Ordering numbers', `
+      <button class="btn" id="renumberBtn">Order numbers (fill holes)</button>
+      <div class="hint">Renumbers nodes per prefix to remove gaps (e.g., y1,y3 → y1,y2). Updates edges accordingly.</div>
+    `);
+
+    section('Statistics', `${statsHtml()}`);
+
+    section('Reset', `
+      <button class="btn danger" id="resetBtn">Reset (delete everything)</button>
+    `);
+
+    section('.dot', `
+      <button class="btn" id="dotModeBtn">Open DOT editor</button>
+      <div class="hint">Editable DOT. Apply changes to update the left graph.</div>
+    `);
+
+    section('Hidden subgraphs', `
+      <button class="btn" id="unhideAllBtn">Unhide all hides</button>
+      <div class="hint">Restores any hidden subgraphs created from edge hide mode.</div>
+    `);
+
+    // wire
+    document.getElementById('addVertexBtn').onclick = () => {
+      const p = (document.getElementById('addPrefix').value || '').trim();
+      const n = createNodeFromPrefix(p || 'x');
+      n.select();
+      layoutDebounced();
+      renderPanel();
+    };
+
+    document.getElementById('renumberBtn').onclick = () => renumberAll();
+    document.getElementById('resetBtn').onclick = () => resetAll();
+    document.getElementById('dotModeBtn').onclick = () => { uiMode='dot'; renderPanel(); };
+    document.getElementById('unhideAllBtn').onclick = () => {
+      if (!confirm('Unhide ALL hidden subgraphs?')) return;
+      unhideAll();
+      layoutDebounced();
+      renderPanel();
+    };
+  }
+
+  function renderNodePanel(node){
+    section(`Vertex: ${node.id()}`, `
+      ${statsHtml()}
+      <div class="row" style="margin-top:10px;">
+        <div>
+          <label>Change name</label>
+          <input type="text" id="renameInput" placeholder="x  or  y13  or  Abc7" />
+          <div class="hint">If you type only letters: uses next index. If you type letters+number: only if unique.</div>
+        </div>
+        <div style="flex:0 0 120px;">
+          <button class="btn" id="renameBtn">Rename</button>
+        </div>
+      </div>
+    `);
+
+    section('Add neighbors', `
+      <div class="row">
+        <div>
+          <label>Neighbors (space/comma separated)</label>
+          <input type="text" id="nbrInput" placeholder="x  x14  y  y8  Abc2" />
+          <div class="hint">Token=letters ⇒ creates new node with next index. Token=letters+digits ⇒ use/create exact id.</div>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:8px;">
+        <div>
+          <label>Arc type (1..20 or like 18,95)</label>
+          <input type="text" id="etypeInput" placeholder="e.g. 9 or 18,95" value="1"/>
+        </div>
+        <div style="flex:0 0 120px;">
+          <button class="btn primary" id="addNbrBtn">Add</button>
+        </div>
+      </div>
+    `);
+
+    section('Delete', `
+      <div class="row">
+        <button class="btn danger" id="deleteVertexBtn">Delete vertex</button>
+        <button class="btn danger" id="deleteArcsBtn">Delete all arcs</button>
+      </div>
+      <div class="hint">Delete vertex removes only the vertex + its incident arcs (neighbors remain). Delete arcs keeps vertex.</div>
+    `);
+
+    // wire
+    document.getElementById('renameBtn').onclick = () => {
+      const v = (document.getElementById('renameInput').value || '').trim();
+      if (!v) return;
+      renameNode(node, v);
+      renderPanel();
+    };
+
+    document.getElementById('addNbrBtn').onclick = () => {
+      const raw = (document.getElementById('nbrInput').value || '').trim();
+      const type = (document.getElementById('etypeInput').value || '').trim().replace(/\s+/g,'');
+      if (!raw) return;
+
+      const tokens = raw.split(/[\s,]+/).map(t => t.trim()).filter(Boolean);
+      for (const tok of tokens) {
+        let targetId = tok;
+
+        if (LETTERS_ONLY_RE.test(tok)) {
+          targetId = `${tok}${nextIndexForPrefix(tok)}`;
+          ensureNode(targetId);
+        } else if (parseName(tok)) {
+          ensureNode(tok);
+        } else {
+          showMsg('err', `Bad neighbor token "${tok}". Using prefix "e".`);
+          const fallback = `e${nextIndexForPrefix('e')}`;
+          ensureNode(fallback);
+          targetId = fallback;
+        }
+
+        addEdge(node.id(), targetId, type);
+      }
+
+      layoutDebounced();
+      renderPanel();
+    };
+
+    document.getElementById('deleteVertexBtn').onclick = () => {
+      if (!confirm(`Delete vertex ${node.id()}?`)) return;
+      // remove incident edges (real + placeholder edges connected)
+      node.connectedEdges().remove();
+      node.remove();
+      cleanupEdgeOrder();
+      layoutDebounced();
+      renderPanel();
+    };
+
+    document.getElementById('deleteArcsBtn').onclick = () => {
+      if (!confirm(`Delete ALL arcs incident to ${node.id()}?`)) return;
+      node.connectedEdges().remove();
+      cleanupEdgeOrder();
+      layoutDebounced();
+      renderPanel();
+    };
+  }
+
+  function renderEdgePanel(edge){
+    const s = edge.source().id();
+    const t = edge.target().id();
+    const type = edge.data('etype');
+
+    section('Arc details', `
+      ${statsHtml()}
+      <div style="margin-top:8px;">
+        <div><b>Main direction:</b> ${escapeHtml(s)} → ${escapeHtml(t)}</div>
+        <div><b>Type:</b> ${escapeHtml(type)}</div>
+      </div>
+    `);
+
+    section('Options', `
+      <div class="row">
+        <button class="btn danger" id="delEdgeBtn">Delete arc</button>
+        <button class="btn" id="revEdgeBtn">Change direction</button>
+      </div>
+
+      <div class="row" style="margin-top:8px;">
+        <div>
+          <label>Change type</label>
+          <input type="text" id="edgeTypeEdit" value="${escapeHtml(type)}"/>
+        </div>
+        <div style="flex:0 0 120px;">
+          <button class="btn" id="applyTypeBtn">Apply</button>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:10px;">
+        <button class="btn" id="moveUpBtn">↑ Up</button>
+        <button class="btn" id="moveDownBtn">↓ Down</button>
+      </div>
+
+      <div class="row" style="margin-top:10px;">
+        <button class="btn" id="toggleSubgraphBtn">Toggle subtree highlight</button>
+        <button class="btn" id="hideSubgraphBtn">Hide subtree</button>
+      </div>
+
+      <div class="row" style="margin-top:10px;">
+        <button class="btn" id="duplicateSubgraphBtn">Duplicate subtree</button>
+        <button class="btn danger" id="deleteComponentBtn">Delete component (dependent)</button>
+      </div>
+
+      <div class="hint">
+        “Subtree/component” here means: remove this arc (virtually) and take the connected component on the target side if it becomes disconnected from the source side.
+      </div>
+    `);
+
+    document.getElementById('delEdgeBtn').onclick = () => {
+      if (!confirm('Delete this arc only?')) return;
+      removeEdge(edge);
+      layoutDebounced();
+      renderPanel();
+    };
+
+    document.getElementById('revEdgeBtn').onclick = () => {
+      reverseEdge(edge);
+      layoutDebounced();
+      renderPanel();
+    };
+
+    document.getElementById('applyTypeBtn').onclick = () => {
+      const v = (document.getElementById('edgeTypeEdit').value || '').trim().replace(/\s+/g,'');
+      if (!TYPE_RE.test(v)) {
+        showMsg('err', 'Bad type format. Keep digits or digits,digits.');
+        return;
+      }
+      edge.data('etype', v);
+      renderPanel();
+    };
+
+    document.getElementById('moveUpBtn').onclick = () => moveEdgeWithinSource(edge, -1);
+    document.getElementById('moveDownBtn').onclick = () => moveEdgeWithinSource(edge, +1);
+
+    document.getElementById('toggleSubgraphBtn').onclick = () => toggleDependentHighlight(edge);
+    document.getElementById('duplicateSubgraphBtn').onclick = () => duplicateDependentComponent(edge);
+    document.getElementById('deleteComponentBtn').onclick = () => deleteDependentComponent(edge);
+
+    document.getElementById('hideSubgraphBtn').onclick = () => hideDependentComponent(edge);
+  }
+
+  function renderMultiNodePanel(nodes){
+    section(`Selected vertices: ${nodes.length}`, `
+      ${statsHtml()}
+      <div class="hint">Edges between selected vertices are auto-marked.</div>
+    `);
+
+    section('Batch options', `
+      <div class="row">
+        <button class="btn" id="dupNodesBtn">Duplicate component (disconnected)</button>
+        <button class="btn danger" id="delNodesBtn">Delete selected vertices</button>
+      </div>
+
+      <div class="row" style="margin-top:10px;">
+        <div>
+          <label>Change prefix letters for ALL selected</label>
+          <input type="text" id="batchPrefix" placeholder="e.g. y or X or Abc"/>
+          <div class="hint">Will assign fresh numbers (max+1 onward). Asks for confirmation.</div>
+        </div>
+        <div style="flex:0 0 120px;">
+          <button class="btn" id="applyBatchPrefixBtn">Apply</button>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:10px;">
+        <div>
+          <label>Change type for ALL edges between selected nodes</label>
+          <input type="text" id="batchEdgeType" placeholder="e.g. 7 or 18,95"/>
+        </div>
+        <div style="flex:0 0 120px;">
+          <button class="btn" id="applyBatchTypeBtn">Apply</button>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:10px;">
+        <button class="btn" id="reverseInternalEdgesBtn">Change direction (edges between selected)</button>
+      </div>
+    `);
+
+    document.getElementById('dupNodesBtn').onclick = () => duplicateSelectedInduced(nodes);
+    document.getElementById('delNodesBtn').onclick = () => {
+      if (!confirm(`Delete ${nodes.length} selected vertices (and incident arcs)?`)) return;
+      nodes.forEach(n => n.remove());
+      cleanupEdgeOrder();
+      layoutDebounced();
+      renderPanel();
+    };
+
+    document.getElementById('applyBatchPrefixBtn').onclick = () => {
+      let p = (document.getElementById('batchPrefix').value || '').trim();
+      if (!LETTERS_ONLY_RE.test(p)) {
+        showMsg('err', 'Bad prefix (letters only, 1..10).');
+        return;
+      }
+      if (!confirm(`Change prefix of ${nodes.length} vertices to "${p}" with fresh numbering?`)) return;
+
+      // assign sequential numbers after current max
+      let idx = nextIndexForPrefix(p);
+      // stable order: by original id
+      const sorted = [...nodes].sort((a,b)=>a.id().localeCompare(b.id()));
+      for (const n of sorted){
+        renameNode(n, `${p}${idx}`);
+        idx++;
+      }
+      layoutDebounced();
+      renderPanel();
+    };
+
+    document.getElementById('applyBatchTypeBtn').onclick = () => {
+      const v = (document.getElementById('batchEdgeType').value || '').trim().replace(/\s+/g,'');
+      if (!TYPE_RE.test(v)) {
+        showMsg('err', 'Bad type format.');
+        return;
+      }
+      if (!confirm(`Change type of ALL edges between selected vertices to "${v}"?`)) return;
+
+      const selIds = new Set(nodes.map(n => n.id()));
+      cy.edges().forEach(e => {
+        if (e.data('isPlaceholder')) return;
+        if (selIds.has(e.source().id()) && selIds.has(e.target().id())) e.data('etype', v);
+      });
+      renderPanel();
+    };
+
+    document.getElementById('reverseInternalEdgesBtn').onclick = () => {
+      if (!confirm('Reverse direction of ALL edges between selected vertices?')) return;
+      const selIds = new Set(nodes.map(n => n.id()));
+      const edgesToReverse = cy.edges().filter(e =>
+        !e.data('isPlaceholder') && selIds.has(e.source().id()) && selIds.has(e.target().id())
+      );
+      edgesToReverse.forEach(e => reverseEdge(e, true));
+      layoutDebounced();
+      renderPanel();
+    };
+  }
+
+  function renderMultiEdgePanel(edges){
+    section(`Selected arcs: ${edges.length}`, `
+      ${statsHtml()}
+      <div class="hint">Batch operations apply only to selected arcs (vertices remain).</div>
+    `);
+
+    section('Batch options', `
+      <div class="row">
+        <button class="btn danger" id="delEdgesBatchBtn">Delete arcs</button>
+        <button class="btn" id="revEdgesBatchBtn">Change direction</button>
+      </div>
+
+      <div class="row" style="margin-top:10px;">
+        <div>
+          <label>Change type (all selected)</label>
+          <input type="text" id="batchType2" placeholder="e.g. 12 or 18,95"/>
+        </div>
+        <div style="flex:0 0 120px;">
+          <button class="btn" id="applyType2Btn">Apply</button>
+        </div>
+      </div>
+    `);
+
+    document.getElementById('delEdgesBatchBtn').onclick = () => {
+      if (!confirm(`Delete ${edges.length} arcs only?`)) return;
+      edges.forEach(e => removeEdge(e));
+      layoutDebounced();
+      renderPanel();
+    };
+
+    document.getElementById('revEdgesBatchBtn').onclick = () => {
+      if (!confirm(`Reverse direction of ${edges.length} arcs?`)) return;
+      edges.forEach(e => reverseEdge(e, true));
+      layoutDebounced();
+      renderPanel();
+    };
+
+    document.getElementById('applyType2Btn').onclick = () => {
+      const v = (document.getElementById('batchType2').value || '').trim().replace(/\s+/g,'');
+      if (!TYPE_RE.test(v)) { showMsg('err','Bad type format.'); return; }
+      if (!confirm(`Set type of ${edges.length} arcs to "${v}"?`)) return;
+      edges.forEach(e => e.data('etype', v));
+      renderPanel();
+    };
+  }
+
+  // ---- DOT panel ----
+  function renderDotPanel(){
+    const dot = exportDot(false);
+    section('.dot editor', `
+      <div class="row">
+        <button class="btn" id="dotBackBtn">Back</button>
+        <button class="btn primary" id="dotApplyBtn">Apply</button>
+      </div>
+      <div style="margin-top:8px;">
+        <textarea id="dotArea" spellcheck="false"></textarea>
+      </div>
+      <div class="hint">Paste/edit DOT. Supports: src -> tgt [label="type"]; node [color/fillcolor/style].</div>
+    `);
+
+    const ta = document.getElementById('dotArea');
+    ta.value = dot;
+
+    document.getElementById('dotBackBtn').onclick = () => { uiMode='normal'; renderPanel(); };
+    document.getElementById('dotApplyBtn').onclick = () => {
+      const txt = ta.value || '';
+      try{
+        importDot(txt);
+        uiMode='normal';
+        layoutDebounced();
+        renderPanel();
+        showMsg('ok', 'DOT applied.');
+      } catch(e){
+        showMsg('err', 'DOT parse error: ' + e.message);
+      }
+    };
+  }
+
+  // ---- Format0 panel ----
+  function renderFormat0Panel(){
+    const selNodes = cy.nodes(':selected').filter(n => !n.data('isPlaceholder'));
+    const srcDefault = selNodes.length >= 1 ? selNodes[0].id() : 'x1';
+    const tgtDefault = selNodes.length >= 2 ? selNodes[1].id() : 'y1';
+
+    section('Format 0 export', `
+      <div class="row">
+        <button class="btn" id="fmtBackBtn">Back</button>
+        <button class="btn primary" id="fmtGenBtn">Generate</button>
+      </div>
+
+      <div class="row" style="margin-top:10px;">
+        <div>
+          <label>source</label>
+          <input type="text" id="fmtSource" value="${escapeHtml(srcDefault)}"/>
+        </div>
+        <div>
+          <label>target</label>
+          <input type="text" id="fmtTarget" value="${escapeHtml(tgtDefault)}"/>
+        </div>
+        <div style="flex:0 0 110px;">
+          <label>correct</label>
+          <input type="text" id="fmtAns" value="&lt;" />
+        </div>
+      </div>
+
+      <div style="margin-top:10px;">
+        <label>Output</label>
+        <textarea id="fmtOut" spellcheck="false"></textarea>
+        <div class="hint">
+          Gold path is computed as a shortest path (undirected) and rendered with → / ← depending on edge direction.
+        </div>
+      </div>
+    `);
+
+    document.getElementById('fmtBackBtn').onclick = () => { uiMode='normal'; renderPanel(); };
+    document.getElementById('fmtGenBtn').onclick = () => {
+      const src = (document.getElementById('fmtSource').value || '').trim();
+      const tgt = (document.getElementById('fmtTarget').value || '').trim();
+      const ans = (document.getElementById('fmtAns').value || '').trim();
+
+      const out = exportFormat0(src, tgt, ans);
+      document.getElementById('fmtOut').value = out;
+    };
+  }
+
+  // ---- Core operations ----
+  function cleanupEdgeOrder(){
+    const existing = new Set(cy.edges().map(e => e.id()));
+    edgeOrder = edgeOrder.filter(id => existing.has(id));
+  }
+
+  function removeEdge(edge){
+    const id = edge.id();
+    // If placeholder edge that represents hidden subtree, unhide instead
+    if (edge.data('isPlaceholder')) {
+      if (hideRecords.has(id)) {
+        if (!confirm('This is a hidden-subgraph placeholder. Unhide it?')) return;
+        unhideOne(id);
+        return;
+      }
+    }
+    edge.remove();
+    edgeOrder = edgeOrder.filter(x => x !== id);
+    cleanupEdgeOrder();
+  }
+
+  function reverseEdge(edge, silent=false){
+    const oldS = edge.source().id();
+    const oldT = edge.target().id();
+    const type = edge.data('etype');
+    const id = edge.id();
+    const color = edge.data('edgeColor') || null;
+
+    // remove and re-add with swapped ends, preserving id and position
+    edge.remove();
+
+    // Keep same global order position
+    const idx = edgeOrder.indexOf(id);
+    if (idx === -1) edgeOrder.push(id);
+
+    cy.add({
+      group:'edges',
+      data:{ id, source: oldT, target: oldS, etype: type, isPlaceholder:false, edgeColor: color }
+    });
+
+    if (!silent) showMsg('ok', `Direction changed: ${oldS}→${oldT} is now ${oldT}→${oldS}`);
+  }
+
+  function moveEdgeWithinSource(edge, delta){
+    cleanupEdgeOrder();
+    const id = edge.id();
+    const s = edge.source().id();
+    const outgoing = edgeOrder.filter(eid => {
+      const e = cy.getElementById(eid);
+      return e.nonempty() && !e.data('isPlaceholder') && e.isEdge() && e.source().id() === s;
+    });
+
+    if (outgoing.length <= 1) return;
+
+    const pos = outgoing.indexOf(id);
+    if (pos === -1) return;
+
+    const newPos = pos + delta;
+    if (newPos < 0 || newPos >= outgoing.length) return;
+
+    // swap in edgeOrder
+    const a = outgoing[pos], b = outgoing[newPos];
+    const ia = edgeOrder.indexOf(a);
+    const ib = edgeOrder.indexOf(b);
+    if (ia >= 0 && ib >= 0) {
+      edgeOrder[ia] = b;
+      edgeOrder[ib] = a;
+    }
+    showMsg('ok', 'Arc order updated.');
+  }
+
+  function computeDependentComponent(edge){
+    // dependent side = target component when edge is removed (undirected connectivity)
+    const src = edge.source().id();
+    const tgt = edge.target().id();
+    const ignoreId = edge.id();
+
+    // BFS from tgt ignoring ignoreId, undirected
+    const visited = new Set([tgt]);
+    const q = [tgt];
+
+    while (q.length){
+      const v = q.shift();
+      const node = cy.getElementById(v);
+      if (!node.nonempty()) continue;
+
+      node.connectedEdges().forEach(e => {
+        if (e.data('isPlaceholder')) return;
+        if (e.id() === ignoreId) return;
+        // ignore visually hidden edges? keep them for component logic
+        const u = e.source().id();
+        const w = e.target().id();
+        const nxt = (u === v) ? w : u;
+        if (!visited.has(nxt)){
+          visited.add(nxt);
+          q.push(nxt);
+        }
+      });
+    }
+
+    // if src reachable, then it's not a dependent-only component
+    if (visited.has(src)) return null;
+
+    // collect internal edges fully inside visited
+    const edgeIds = [];
+    cy.edges().forEach(e => {
+      if (e.data('isPlaceholder')) return;
+      const a = e.source().id(), b = e.target().id();
+      if (visited.has(a) && visited.has(b)) edgeIds.push(e.id());
+    });
+
+    return { nodeIds: [...visited], edgeIds, src, tgt };
+  }
+
+  function toggleDependentHighlight(edge){
+    const comp = computeDependentComponent(edge);
+    if (!comp){
+      showMsg('err', 'No dependent-only component found (target side still connects to source elsewhere).');
+      return;
+    }
+    const ids = new Set(comp.nodeIds.concat(comp.edgeIds).concat([edge.id()]));
+    let anyOn = false;
+    ids.forEach(id => {
+      const el = cy.getElementById(id);
+      if (el.nonempty() && el.hasClass('subhl')) anyOn = true;
+    });
+    ids.forEach(id => {
+      const el = cy.getElementById(id);
+      if (!el.nonempty()) return;
+      if (anyOn) el.removeClass('subhl');
+      else el.addClass('subhl');
+    });
+  }
+
+  function deleteDependentComponent(edge){
+    const comp = computeDependentComponent(edge);
+    if (!comp){
+      showMsg('err', 'No dependent-only component found.');
+      return;
+    }
+    if (!confirm(`Delete dependent component on target side (${comp.nodeIds.length} vertices)?`)) return;
+
+    // remove nodes (edges go with them) + remove the cut edge itself
+    const toRemove = cy.collection();
+    comp.nodeIds.forEach(id => toRemove.merge(cy.getElementById(id)));
+    toRemove.merge(edge);
+    toRemove.remove();
+    cleanupEdgeOrder();
+    showMsg('ok','Component deleted.');
+  }
+
+  function duplicateDependentComponent(edge){
+    const comp = computeDependentComponent(edge);
+    if (!comp){
+      showMsg('err', 'No dependent-only component found.');
+      return;
+    }
+    if (!confirm(`Duplicate dependent component (${comp.nodeIds.length} vertices)?`)) return;
+
+    // Map old node -> new node
+    const map = new Map();
+    // Create clones with fresh numbering per prefix
+    for (const oldId of comp.nodeIds){
+      const n = cy.getElementById(oldId);
+      const parsed = parseName(oldId) || { prefix:'e', num:null };
+      const newId = `${parsed.prefix}${nextIndexForPrefix(parsed.prefix)}`;
+      map.set(oldId, newId);
+
+      const fill = n.data('fill') || '#ffffff';
+      const border = n.data('border') || '#64748b';
+      const nodeColor = n.data('nodeColor') || null;
+
+      cy.add({
+        group:'nodes',
+        data:{ id:newId, label:newId, prefix:parsed.prefix, num:parseName(newId).num, fill, border, nodeColor, isPlaceholder:false },
+        position: { x: n.position('x') + 140, y: n.position('y') + 60 } // offset
+      });
+    }
+
+    // Clone internal edges in their existing order (respect edgeOrder where possible)
+    const internalEdges = comp.edgeIds
+      .map(id => cy.getElementById(id))
+      .filter(e => e.nonempty())
+      .sort((a,b) => (edgeOrder.indexOf(a.id()) - edgeOrder.indexOf(b.id())));
+
+    for (const e of internalEdges){
+      const ns = map.get(e.source().id());
+      const nt = map.get(e.target().id());
+      addEdge(ns, nt, e.data('etype'));
+    }
+
+    // Add new cut edge: src -> clone(tgt)
+    const cloneTgt = map.get(comp.tgt);
+    addEdge(comp.src, cloneTgt, edge.data('etype'), { insertAfterEdgeId: edge.id() });
+
+    layoutDebounced();
+    showMsg('ok','Subtree duplicated.');
+  }
+
+  function hideDependentComponent(edge){
+    const comp = computeDependentComponent(edge);
+    if (!comp){
+      showMsg('err', 'No dependent-only component found to hide.');
+      return;
+    }
+    if (!confirm(`Hide dependent component (${comp.nodeIds.length} vertices)?`)) return;
+
+    // Mark subtree nodes+edges hidden (visual only)
+    comp.nodeIds.forEach(id => cy.getElementById(id).addClass('hidden'));
+    comp.edgeIds.forEach(id => cy.getElementById(id).addClass('hidden'));
+    edge.addClass('hidden');
+
+    // Create placeholder node + placeholder edge
+    const placeholderNodeId = `__hidden_${Date.now()}_${Math.floor(Math.random()*1e6)}`;
+    const placeholderEdgeId = `__hiddenEdge_${Date.now()}_${Math.floor(Math.random()*1e6)}`;
+    const label = `[hidden ${comp.nodeIds.length}]`;
+
+    const srcPos = cy.getElementById(comp.src).position();
+    const ph = cy.add({
+      group:'nodes',
+      data:{
+        id: placeholderNodeId,
+        label,
+        prefix:'__',
+        num:null,
+        fill:'#fff7ed',
+        border:'#f59e0b',
+        isPlaceholder:true
+      },
+      position:{ x: srcPos.x + 160, y: srcPos.y + 10 }
+    });
+    ph.addClass('placeholder');
+
+    const pe = addEdge(comp.src, placeholderNodeId, edge.data('etype'), { id: placeholderEdgeId, isPlaceholder:true, preserveOrder:false, insertAfterEdgeId: edge.id() });
+    pe.addClass('placeholder');
+
+    hideRecords.set(placeholderEdgeId, {
+      originalEdgeId: edge.id(),
+      subtreeNodeIds: comp.nodeIds,
+      subtreeEdgeIds: comp.edgeIds,
+      placeholderNodeId,
+      placeholderEdgeId
+    });
+
+    showMsg('ok','Hidden. Use “Unhide all” (or delete placeholder edge to unhide).');
+    layoutDebounced();
+    renderPanel();
+  }
+
+  function unhideOne(placeholderEdgeId){
+    const rec = hideRecords.get(placeholderEdgeId);
+    if (!rec) return;
+
+    // unhide originals
+    rec.subtreeNodeIds.forEach(id => cy.getElementById(id).removeClass('hidden'));
+    rec.subtreeEdgeIds.forEach(id => cy.getElementById(id).removeClass('hidden'));
+    const orig = cy.getElementById(rec.originalEdgeId);
+    if (orig.nonempty()) orig.removeClass('hidden');
+
+    // remove placeholders
+    cy.getElementById(rec.placeholderEdgeId).remove();
+    cy.getElementById(rec.placeholderNodeId).remove();
+    hideRecords.delete(placeholderEdgeId);
+
+    cleanupEdgeOrder();
+  }
+
+  function unhideAll(){
+    const ids = [...hideRecords.keys()];
+    ids.forEach(id => unhideOne(id));
+  }
+
+  function duplicateSelectedInduced(nodes){
+    if (!confirm(`Duplicate the induced subgraph of ${nodes.length} selected vertices as a new disconnected component?`)) return;
+
+    const selIds = new Set(nodes.map(n => n.id()));
+    const map = new Map();
+
+    // clone nodes with fresh numbering
+    const sortedNodes = [...nodes].sort((a,b)=>a.id().localeCompare(b.id()));
+    for (const n of sortedNodes){
+      const oldId = n.id();
+      const parsed = parseName(oldId) || { prefix:'e', num:null };
+      const newId = `${parsed.prefix}${nextIndexForPrefix(parsed.prefix)}`;
+      map.set(oldId, newId);
+
+      cy.add({
+        group:'nodes',
+        data:{
+          id:newId,
+          label:newId,
+          prefix:parsed.prefix,
+          num:parseName(newId).num,
+          fill:n.data('fill') || '#ffffff',
+          border:n.data('border') || '#64748b',
+          nodeColor:n.data('nodeColor') || null,
+          isPlaceholder:false
+        },
+        position:{ x: n.position('x') + 240, y: n.position('y') + 120 }
+      });
+    }
+
+    // clone edges where both ends are selected, in existing edge order
+    const edges = cy.edges().filter(e =>
+      !e.data('isPlaceholder') && selIds.has(e.source().id()) && selIds.has(e.target().id())
+    ).sort((a,b)=>edgeOrder.indexOf(a.id()) - edgeOrder.indexOf(b.id()));
+
+    for (const e of edges){
+      addEdge(map.get(e.source().id()), map.get(e.target().id()), e.data('etype'));
+    }
+
+    layoutDebounced();
+    showMsg('ok','Duplicated.');
+  }
+
+  // ---- Renumber (fill holes) ----
+  function renumberAll(){
+    if (!confirm('Order numbers per prefix (fill holes)?')) return;
+
+    // group nodes by prefix
+    const groups = new Map();
+    realNodes().forEach(n => {
+      const p = n.data('prefix');
+      const num = n.data('num');
+      if (typeof num !== 'number') return;
+      if (!groups.has(p)) groups.set(p, []);
+      groups.get(p).push({ id: n.id(), num });
+    });
+
+    // build rename plan per prefix
+    const plan = new Map(); // oldId -> newId
+    groups.forEach((arr, p) => {
+      arr.sort((a,b)=>a.num-b.num);
+      for (let i=0;i<arr.length;i++){
+        const desired = `${p}${i+1}`;
+        if (arr[i].id !== desired) plan.set(arr[i].id, desired);
+      }
+    });
+
+    if (plan.size === 0) {
+      showMsg('ok','No holes to fix.');
+      return;
+    }
+
+    // execute renames with temp ids to avoid collisions
+    // 1) rename all planned nodes to temp
+    const tempMap = new Map();
+    plan.forEach((newId, oldId) => {
+      const tmp = `__tmp_${Date.now()}_${Math.floor(Math.random()*1e6)}`;
+      tempMap.set(oldId, tmp);
+    });
+
+    // rename old -> tmp
+    for (const [oldId, tmpId] of tempMap.entries()){
+      const n = cy.getElementById(oldId);
+      if (n.nonempty()) renameNode(n, tmpId);
+    }
+
+    // rename tmp -> final
+    for (const [oldId, tmpId] of tempMap.entries()){
+      const finalId = plan.get(oldId);
+      const n = cy.getElementById(tmpId);
+      if (n.nonempty()) renameNode(n, finalId);
+    }
+
+    cleanupEdgeOrder();
+    layoutDebounced();
+    renderPanel();
+    showMsg('ok', `Renumbered ${plan.size} vertices.`);
+  }
+
+  // ---- Reset ----
+  function resetAll(){
+    if (!confirm('Reset: delete EVERYTHING?')) return;
+    cy.elements().remove();
+    edgeOrder = [];
+    hideRecords.clear();
+    persistentPathEls = [];
+    uiMode = 'normal';
+    renderPanel();
+    showMsg('ok','Reset done.');
+  }
+
+  // ---- Export YAML edges ----
+  function exportYamlEdges(){
+    cleanupEdgeOrder();
+    const lines = [];
+    lines.push('edges:');
+
+    // Export real edges in edgeOrder order, then any missing edges appended
+    const order = [...edgeOrder];
+    const existingIds = new Set(order);
+
+    realEdges().forEach(e => { if (!existingIds.has(e.id())) order.push(e.id()); });
+
+    for (const eid of order){
+      const e = cy.getElementById(eid);
+      if (!e.nonempty() || e.data('isPlaceholder')) continue;
+      lines.push(` - ${e.source().id()} --(${e.data('etype')})-- ${e.target().id()}`);
+    }
+    return lines.join('\n');
+  }
+
+  // ---- Path finding (shortest for Format0, limited all-paths for export mode) ----
+  function buildAdjUndirected(){
+    const adj = new Map();
+    realNodes().forEach(n => adj.set(n.id(), []));
+    realEdges().forEach(e => {
+      const a = e.source().id(), b = e.target().id();
+      if (!adj.has(a)) adj.set(a, []);
+      if (!adj.has(b)) adj.set(b, []);
+      adj.get(a).push({ to:b, edgeId:e.id() });
+      adj.get(b).push({ to:a, edgeId:e.id() });
+    });
+    // prefer edgeOrder for consistent choices
+    adj.forEach(list => list.sort((x,y)=>edgeOrder.indexOf(x.edgeId)-edgeOrder.indexOf(y.edgeId)));
+    return adj;
+  }
+
+  function shortestPath(src, tgt){
+    const adj = buildAdjUndirected();
+    if (!adj.has(src) || !adj.has(tgt)) return null;
+
+    const prev = new Map(); // node -> {pnode, edgeId}
+    const q = [src];
+    const seen = new Set([src]);
+
+    while (q.length){
+      const v = q.shift();
+      if (v === tgt) break;
+      for (const nb of (adj.get(v) || [])){
+        if (seen.has(nb.to)) continue;
+        seen.add(nb.to);
+        prev.set(nb.to, { pnode:v, edgeId: nb.edgeId });
+        q.push(nb.to);
+      }
+    }
+    if (!seen.has(tgt)) return null;
+
+    // reconstruct
+    const nodes = [tgt];
+    const edges = [];
+    let cur = tgt;
+    while (cur !== src){
+      const info = prev.get(cur);
+      edges.push(info.edgeId);
+      cur = info.pnode;
+      nodes.push(cur);
+    }
+    nodes.reverse();
+    edges.reverse();
+    return { nodes, edges };
+  }
+
+  function formatGoldPath(path){
+    // nodes array like [x1, x5, x14, y8, y2, y1]
+    const out = [];
+    out.push(path.nodes[0]);
+    for (let i=0;i<path.edges.length;i++){
+      const eid = path.edges[i];
+      const a = path.nodes[i];
+      const b = path.nodes[i+1];
+      const e = cy.getElementById(eid);
+      const t = e.data('etype');
+      const dir = (e.source().id() === a && e.target().id() === b) ? '→' : '←';
+      out.push(`${dir}(${t})${dir}`);
+      out.push(b);
+    }
+    return out.join(' ');
+  }
+
+  function exportFormat0(src, tgt, ans){
+    const edgesYaml = exportYamlEdges();
+
+    const path = shortestPath(src, tgt);
+    const gold = path ? `Gold path: ${formatGoldPath(path)}.` : `Gold path: (no path found).`;
+
+    const V = realNodes().length;
+    const E = realEdges().length;
+    const budget = V + E + 2; // per your Format0 spec (you wrote +2)
+
+    return [
+      edgesYaml,
+      '',
+      '# Query',
+      'query:',
+      ` source: ${src}`,
+      ` target: ${tgt}`,
+      ` correct_answer: "${ans}"`,
+      ' description:',
+      `   ${gold}`,
+      '',
+      '# Agent tool-call budget',
+      `budget: ${budget}`
+    ].join('\n');
+  }
+
+  // ---- DOT export/import (minimal parser) ----
+  function exportDot(withColors){
+    cleanupEdgeOrder();
+    const lines = [];
+    lines.push('digraph G {');
+    lines.push('  rankdir=LR;');
+
+    // nodes (optional styles)
+    if (withColors){
+      realNodes().forEach(n => {
+        const nodeColor = n.data('nodeColor');
+        if (!nodeColor) return;
+        // store as border+fill for visibility
+        lines.push(`  ${n.id()} [style="filled", fillcolor="${nodeColor}", color="${nodeColor}"];`);
+      });
+    }
+
+    // edges in order
+    const order = [...edgeOrder];
+    const existingIds = new Set(order);
+    realEdges().forEach(e => { if (!existingIds.has(e.id())) order.push(e.id()); });
+
+    for (const eid of order){
+      const e = cy.getElementById(eid);
+      if (!e.nonempty() || e.data('isPlaceholder')) continue;
+      const s = e.source().id();
+      const t = e.target().id();
+      const et = e.data('etype');
+
+      const attrs = [`label="${et}"`];
+      if (withColors && e.data('edgeColor')) {
+        attrs.push(`color="${e.data('edgeColor')}"`);
+        attrs.push(`fontcolor="${e.data('edgeColor')}"`);
+      }
+      lines.push(`  ${s} -> ${t} [${attrs.join(', ')}];`);
+    }
+    lines.push('}');
+    return lines.join('\n');
+  }
+
+  function parseAttrs(attrText){
+    // Very small attribute parser: key="value" or key=value
+    const attrs = {};
+    const parts = attrText.split(',').map(x=>x.trim()).filter(Boolean);
+    for (const p of parts){
+      const m = p.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
+      if (!m) continue;
+      const k = m[1];
+      let v = m[2].trim();
+      v = v.replace(/^"(.*)"$/,'$1');
+      attrs[k] = v;
+    }
+    return attrs;
+  }
+
+  function importDot(dotText){
+    resetAllNoConfirm();
+
+    const lines = dotText.split(/\r?\n/);
+    for (let raw of lines){
+      let line = raw.trim();
+      if (!line || line.startsWith('//')) continue;
+      if (line.startsWith('digraph') || line.startsWith('graph') || line === '{' || line === '}') continue;
+      if (line.endsWith('{') || line.endsWith('}')) continue;
+      if (line.includes('rankdir')) continue;
+
+      // strip trailing ;
+      line = line.replace(/;$/, '').trim();
+
+      // edge?
+      let m = line.match(/^([A-Za-z][A-Za-z0-9]*)\s*(->|--)\s*([A-Za-z][A-Za-z0-9]*)\s*(\[(.*)\])?$/);
+      if (m){
+        const s = m[1], t = m[3];
+        const attrs = m[5] ? parseAttrs(m[5]) : {};
+        const etype = (attrs.label || '1').replace(/\s+/g,'').replace(/^\(|\)$/g,'');
+        addEdge(s, t, etype);
+        const lastEdgeId = edgeOrder[edgeOrder.length-1];
+        const e = cy.getElementById(lastEdgeId);
+        if (attrs.color) e.data('edgeColor', attrs.color);
+        continue;
+      }
+
+      // node?
+      m = line.match(/^([A-Za-z][A-Za-z0-9]*)\s*\[(.*)\]$/);
+      if (m){
+        const id = m[1];
+        const attrs = parseAttrs(m[2]);
+        const n = ensureNode(id);
+        // if filled color provided, store nodeColor
+        const fill = attrs.fillcolor || attrs.color;
+        if (fill) n.data('nodeColor', fill);
+        continue;
+      }
+
+      // ignore other lines
+    }
+
+    applyColorsToStyle();
+    layoutDebounced();
+  }
+
+  function resetAllNoConfirm(){
+    cy.elements().remove();
+    edgeOrder = [];
+    hideRecords.clear();
+    persistentPathEls = [];
+    uiMode = 'normal';
+  }
+
+  // ---- YAML import ----
+  function importYamlEdges(text){
+    resetAllNoConfirm();
+    const lines = text.split(/\r?\n/);
+
+    for (const raw of lines){
+      const line = raw.trim();
+      if (!line) continue;
+      // edge line: - x1 --(12)-- x2
+      const m = line.match(/^\-\s*([A-Za-z][A-Za-z0-9]*)\s*--\(\s*([^)]+)\s*\)--\s*([A-Za-z][A-Za-z0-9]*)\s*$/);
+      if (!m) continue;
+      const s = m[1];
+      const et = String(m[2]).replace(/\s+/g,'').replace(/^\(|\)$/g,'');
+      const t = m[3];
+      addEdge(s, t, et);
+    }
+    layoutDebounced();
+  }
+
+  // ---- Persistent path highlight (outside export mode) ----
+  function clearPersistentPath(){
+    persistentPathEls.forEach(el => el.removeClass('pathhl'));
+    persistentPathEls = [];
+  }
+
+  function applyPersistentPath(){
+    const sel = cy.nodes(':selected').filter(n => !n.data('isPlaceholder'));
+    if (sel.length !== 2){
+      showMsg('err','Select exactly 2 vertices for path mode.');
+      return;
+    }
+    const src = sel[0].id(), tgt = sel[1].id();
+    const p = shortestPath(src, tgt);
+    clearPersistentPath();
+    if (!p){
+      showMsg('err','No path found.');
+      return;
+    }
+    // add classes to nodes+edges
+    const els = [];
+    p.nodes.forEach(id => { const n = cy.getElementById(id); n.addClass('pathhl'); els.push(n); });
+    p.edges.forEach(id => { const e = cy.getElementById(id); e.addClass('pathhl'); els.push(e); });
+    persistentPathEls = els;
+    showMsg('ok','Path highlighted (clear by pressing Path again or Clear).');
+  }
+
+  // ---- Export mode (colors) ----
+  const exportBackdrop = document.getElementById('exportModalBackdrop');
+  const paletteHost = document.getElementById('palette');
+
+  function renderPalette(){
+    paletteHost.innerHTML = '';
+    paletteColors.forEach((c, idx) => {
+      const d = document.createElement('div');
+      d.className = 'swatch' + (c === activePaintColor ? ' active' : '');
+      d.style.background = c;
+      d.title = c;
+      d.onclick = () => { activePaintColor = c; renderPalette(); };
+      paletteHost.appendChild(d);
+    });
+  }
+
+  function openExportMode(){
+    exportModeOpen = true;
+    exportBackdrop.style.display = 'flex';
+    renderPalette();
+    applyColorsToStyle();
+    showMsg('ok','Export mode: click nodes/edges to paint.');
+  }
+  function closeExportMode(){
+    if (!confirm('Exit export mode?')) return;
+    exportModeOpen = false;
+    exportBackdrop.style.display = 'none';
+  }
+
+  function applyColorsToStyle(){
+    // nodes: if nodeColor set, apply fill+border to that; else default
+    realNodes().forEach(n => {
+      const c = n.data('nodeColor');
+      if (c) {
+        n.data('fill', c);
+        n.data('border', c);
+      } else {
+        n.data('fill', '#ffffff');
+        n.data('border', '#64748b');
+      }
+    });
+    // edges: if edgeColor set, apply line/arrow via classes not needed, set style data? We'll just store and rely on style only for selected.
+    // For visibility, we directly set line/arrow color using style override via data + a selector:
+    // We'll do a simple per-edge style override:
+    cy.edges().forEach(e => {
+      if (e.data('isPlaceholder')) return;
+      const c = e.data('edgeColor');
+      if (c) {
+        e.style('line-color', c);
+        e.style('target-arrow-color', c);
+        e.style('color', c);
+        e.style('font-color', c);
+      } else {
+        e.style('line-color', '#94a3b8');
+        e.style('target-arrow-color', '#94a3b8');
+        e.style('color', '#111');
+        e.style('font-color', '#111');
+      }
+    });
+  }
+
+  function paintElement(el, color){
+    if (el.isNode()){
+      if (el.data('isPlaceholder')) return;
+      el.data('nodeColor', color);
+    } else if (el.isEdge()){
+      if (el.data('isPlaceholder')) return;
+      el.data('edgeColor', color);
+    }
+    applyColorsToStyle();
+  }
+
+  // Path enumeration (limited)
+  function findAllPathsLimited(src, tgt, maxDepth=20, maxPaths=200){
+    const adj = buildAdjUndirected();
+    if (!adj.has(src) || !adj.has(tgt)) return [];
+
+    const paths = [];
+    const stack = [{ node: src, pathNodes:[src], pathEdges:[] }];
+    const visited = new Set();
+
+    while (stack.length && paths.length < maxPaths){
+      const cur = stack.pop();
+      const v = cur.node;
+
+      if (cur.pathNodes.length > maxDepth) continue;
+
+      if (v === tgt){
+        paths.push({ nodes: cur.pathNodes, edges: cur.pathEdges });
+        continue;
+      }
+
+      for (const nb of (adj.get(v) || [])){
+        if (cur.pathNodes.includes(nb.to)) continue; // simple paths only
+        stack.push({
+          node: nb.to,
+          pathNodes: cur.pathNodes.concat([nb.to]),
+          pathEdges: cur.pathEdges.concat([nb.edgeId])
+        });
+      }
+    }
+    return paths;
+  }
+
+  // ---- Wire topbar buttons ----
+  document.getElementById('btnExportYaml').onclick = () => {
+    const txt = exportYamlEdges();
+    navigator.clipboard?.writeText(txt).catch(()=>{});
+    showMsg('ok','YAML edges exported (also copied to clipboard if allowed).');
+    // show in panel quickly
+    uiMode='normal';
+    cy.elements().unselect();
+    renderPanel();
+    // quick modal-ish via dot editor? just use message; user can use Format0 or DOT editor if they want textarea
+    alert(txt);
+  };
+
+  document.getElementById('btnDot').onclick = () => { uiMode='dot'; renderPanel(); };
+
+  document.getElementById('btnImportYaml').onclick = () => {
+    const txt = prompt('Paste YAML (edges: ...). I will import edge lines of the form: - a --(t)-- b');
+    if (!txt) return;
+    importYamlEdges(txt);
+    renderPanel();
+    showMsg('ok','YAML imported.');
+  };
+
+  document.getElementById('btnFormat0').onclick = () => { uiMode='format0'; renderPanel(); };
+
+  document.getElementById('btnExportMode').onclick = () => openExportMode();
+  document.getElementById('btnPath').onclick = () => {
+    // toggle: if any persistent path exists, clear; else apply
+    if (persistentPathEls.length){
+      clearPersistentPath();
+      showMsg('ok','Path highlight cleared.');
+    } else {
+      applyPersistentPath();
+    }
+  };
+
+  // Left toolbar
+  document.getElementById('modeSelectBtn').onclick = () => setTool('select');
+  document.getElementById('modePanBtn').onclick = () => setTool('pan');
+  document.getElementById('clearSelBtn').onclick = () => { cy.elements().unselect(); renderPanel(); };
+  document.getElementById('layoutBtn').onclick = () => runLayout();
+
+  // ---- Export modal wiring ----
+  document.getElementById('exportCloseBtn').onclick = () => closeExportMode();
+
+  document.getElementById('addCustomColorBtn').onclick = () => {
+    const c = document.getElementById('customColor').value;
+    if (!paletteColors.includes(c)) paletteColors.unshift(c);
+    activePaintColor = c;
+    renderPalette();
+  };
+
+  document.getElementById('applyColorToSelectedBtn').onclick = () => {
+    const sel = cy.elements(':selected');
+    if (!sel.length) { showMsg('err','Nothing selected.'); return; }
+    sel.forEach(el => paintElement(el, activePaintColor));
+    showMsg('ok','Color applied.');
+  };
+
+  document.getElementById('clearColorSelectedBtn').onclick = () => {
+    const sel = cy.elements(':selected');
+    sel.forEach(el => {
+      if (el.isNode() && !el.data('isPlaceholder')) el.data('nodeColor', null);
+      if (el.isEdge() && !el.data('isPlaceholder')) el.data('edgeColor', null);
+    });
+    applyColorsToStyle();
+    showMsg('ok','Cleared color (selected).');
+  };
+
+  document.getElementById('clearAllColorsBtn').onclick = () => {
+    if (!confirm('Clear ALL colors?')) return;
+    realNodes().forEach(n => n.data('nodeColor', null));
+    realEdges().forEach(e => e.data('edgeColor', null));
+    applyColorsToStyle();
+    showMsg('ok','All colors cleared.');
+  };
+
+  document.getElementById('exportDotWithColorsBtn').onclick = () => {
+    const dot = exportDot(true);
+    document.getElementById('dotWithColorsArea').value = dot;
+    navigator.clipboard?.writeText(dot).catch(()=>{});
+    showMsg('ok','DOT exported (and copied if allowed).');
+  };
+
+  document.getElementById('importDotWithColorsBtn').onclick = () => {
+    const txt = document.getElementById('dotWithColorsArea').value || '';
+    if (!txt.trim()) { showMsg('err','Paste DOT first.'); return; }
+    try{
+      importDot(txt);
+      renderPanel();
+      showMsg('ok','DOT imported.');
+    } catch(e){
+      showMsg('err', 'DOT parse error: ' + e.message);
+    }
+  };
+
+  document.getElementById('findPathsBtn').onclick = () => {
+    const sel = cy.nodes(':selected').filter(n => !n.data('isPlaceholder'));
+    if (sel.length !== 2) { showMsg('err','Select exactly 2 nodes.'); return; }
+    const src = sel[0].id(), tgt = sel[1].id();
+
+    const paths = findAllPathsLimited(src, tgt, 20, 200);
+    window.__lastFoundPaths = paths;
+
+    // show paths
+    const txt = paths.map((p,i)=>`${i+1}) ${formatGoldPath(p)}`).join('\n');
+    document.getElementById('pathsOut').value = txt || '(no paths found within limits)';
+
+    showMsg('ok', `Found ${paths.length} paths (limited).`);
+  };
+
+  document.getElementById('colorAllPathsBtn').onclick = () => {
+    const paths = window.__lastFoundPaths || [];
+    if (!paths.length) { showMsg('err','No paths to color. Click Find paths first.'); return; }
+    paths.forEach(p => {
+      p.nodes.forEach(id => cy.getElementById(id).addClass('pathhl'));
+      p.edges.forEach(id => cy.getElementById(id).addClass('pathhl'));
+    });
+    showMsg('ok','All found paths highlighted in blue (class pathhl).');
+  };
+
+  document.getElementById('clearPathHighlightsBtn').onclick = () => {
+    cy.elements().removeClass('pathhl');
+    showMsg('ok','Path highlights cleared.');
+  };
+
+  // Export mode painting by click
+  cy.on('tap', 'node, edge', (evt) => {
+    if (!exportModeOpen) return;
+    const el = evt.target;
+    paintElement(el, activePaintColor);
+  });
+
+  // ---- Cytoscape selection events -> rerender panel ----
+  cy.on('select unselect', () => {
+    if (uiMode === 'normal') renderPanel();
+  });
+
+  // initial
+  setTool('select');
+  renderPanel();
+
+})();
+</script>
+</body>
+</html>

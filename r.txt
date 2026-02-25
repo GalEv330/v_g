@@ -1,0 +1,21 @@
+1) Stop the server:
+
+Ctrl+C
+
+2) Go to the directory where the HTML file actually is (or put it there)
+Then run:
+
+http://localhost:8000/graph_builder.html
+
+(or
+
+cd /path/to/the/folder/that/contains/graph_builder.html
+ls -l graph_builder.html
+python3 -m http.server 8000
+
+)
+
+http://localhost:8000/graph_builder.html
+
+
+https://chatgpt.com/c/699c2913-bf70-8393-88d9-23470722711b
